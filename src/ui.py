@@ -24,94 +24,92 @@ from typing import List, Dict, Optional, Tuple, Any
 from scanner import scan_videos, scan_subtitles
 from matcher import find_matches
 from copier import copy_matches
-from smart_match import SmartMatcher
+from smart_match import SmartMatcher, MovieInfo, EpisodeInfo
 from config import Config
 
 
 class SubtitleSelectionDialog(ctk.CTkToplevel):
     """Ikkuna, jossa käyttäjä voi valita tekstitysversion hakutuloksista."""
-    
+
     def __init__(self, parent, results, video_filename=None):
         super().__init__(parent)
-        self.title("Valitse tekstitysversio")
-        self.geometry("700x450")
+        self.title("Select Subtitle Version")
+        self.geometry("750x500")
         self.results = results
         self.selected = None
-        
-        # Aseta modaalinen
+
         self.transient(parent)
         self.grab_set()
-        
-        # UI
+
         self.build_ui(results, video_filename)
-        
+
     def build_ui(self, results, video_filename):
-        # Ohjeteksti
-        info_text = "Valitse haluamasi tekstitysversio. Suositeltu versio on merkitty tähdellä (*)."
+        info_text = "Select the subtitle version you want. The recommended version is marked with a star (*)."
         if video_filename:
-            info_text += f"\nVideon julkaisuryhmä: {self._extract_release_group(video_filename) or 'Ei tunnistettu'}"
-        
+            info_text += f"\nVideo release group: {self._extract_release_group(video_filename) or 'Not detected'}"
+
         info_label = ctk.CTkLabel(
-            self,
-            text=info_text,
-            wraplength=650,
-            justify="left"
+            self, text=info_text, wraplength=700, justify="left"
         )
         info_label.pack(pady=(10, 5), padx=10)
-        
-        # Lista tuloksista
+
         self.list_frame = ctk.CTkFrame(self)
         self.list_frame.pack(fill="both", expand=True, padx=10, pady=5)
-        
+
         self.list_widget = ctk.CTkScrollableFrame(self.list_frame)
         self.list_widget.pack(fill="both", expand=True)
-        
-        # Lisää tulokset listaan
+
         self.result_items = []
         for idx, result in enumerate(results):
-            # Luo kehys jokaiselle riville
             item_frame = ctk.CTkFrame(self.list_widget)
             item_frame.pack(fill="x", padx=5, pady=2)
-            
-            # Valintanappi
+
             radio_var = ctk.StringVar(value="")
             radio = ctk.CTkRadioButton(
-                item_frame,
-                text="",
-                variable=radio_var,
-                value=str(idx),
+                item_frame, text="", variable=radio_var, value=str(idx),
                 command=lambda i=idx: self.select_item(i)
             )
             radio.pack(side="left", padx=5)
-            
-            # Tiedostonimi (tärkein tieto)
-            filename = result.get("filename", "Tuntematon")
-            is_recommended = idx == 0  # Ensimmäinen on suositeltu
-            
-            # Tunnista julkaisuryhmä
+
+            filename = result.get("filename", "Unknown")
+            is_recommended = idx == 0
+            is_local = result.get("is_local", False)
+
             group = self._extract_release_group(filename)
             group_text = f" [{group}]" if group else ""
-            
+
+            prefix = ""
+            if is_local:
+                prefix = "📁 "
+            elif is_recommended:
+                prefix = "⭐ "
+
             name_label = ctk.CTkLabel(
                 item_frame,
-                text=f"{'⭐ ' if is_recommended else ''}{filename}{group_text}",
+                text=f"{prefix}{filename}{group_text}",
                 font=("Segoe UI", 11, "bold" if is_recommended else "normal"),
-                wraplength=400,
+                wraplength=420,
                 justify="left"
             )
             name_label.pack(side="left", padx=5)
-            
-            # Lisätiedot: kieli, lataukset, uploader
+
             details = []
+            if is_local:
+                details.append("LOCAL")
             if result.get("language"):
-                details.append(result.get("language"))
+                details.append(str(result.get("language")))
+            if result.get("score") is not None:
+                try:
+                    details.append(f"score {float(result.get('score')):.1f}")
+                except (TypeError, ValueError):
+                    pass
             if result.get("download_count"):
                 details.append(f"⬇️ {result.get('download_count')}")
             if result.get("uploader"):
                 details.append(f"👤 {result.get('uploader')}")
             if result.get("hearing_impaired"):
                 details.append("🔊 SDH")
-            
+
             if details:
                 detail_label = ctk.CTkLabel(
                     item_frame,
@@ -120,76 +118,58 @@ class SubtitleSelectionDialog(ctk.CTkToplevel):
                     text_color="gray"
                 )
                 detail_label.pack(side="right", padx=5)
-            
-            # Tallenna viite
+
             self.result_items.append({
                 'frame': item_frame,
                 'radio': radio,
                 'radio_var': radio_var,
                 'data': result
             })
-        
-        # Valitse ensimmäinen oletuksena
+
         if self.result_items:
             self.select_item(0)
             self.result_items[0]['radio_var'].set("0")
-        
-        # Painikkeet
+
         button_frame = ctk.CTkFrame(self)
         button_frame.pack(pady=10)
-        
+
         select_btn = ctk.CTkButton(
-            button_frame,
-            text="Valitse ja lataa",
-            command=self.confirm_selection,
-            width=150
+            button_frame, text="Select and Download",
+            command=self.confirm_selection, width=150
         )
         select_btn.pack(side="left", padx=5)
-        
+
         cancel_btn = ctk.CTkButton(
-            button_frame,
-            text="Peruuta",
-            command=self.cancel_selection,
-            width=150
+            button_frame, text="Cancel",
+            command=self.cancel_selection, width=150
         )
         cancel_btn.pack(side="left", padx=5)
-    
+
     def _extract_release_group(self, filename: str) -> Optional[str]:
-        """Tunnista julkaisuryhmä tiedostonimestä."""
         if not filename:
             return None
-        
-        groups = [
-            'KILLERS', 'DIMENSION', 'EVO', 'NTb', 'FUM', 'TOKiG', 
-            'mSD', 'BATV', 'SYS', 'XVID', 'DIVX', 'YIFY', 'YTS',
-            'RARBG', 'EZTV', 'TBS', 'BSG', 'WEB', 'AMZN', 'NF'
-        ]
-        
-        filename_upper = filename.upper()
-        for group in groups:
-            if group in filename_upper:
-                return group
-        return None
-    
+        try:
+            from candidate_scoring import extract_release_group
+            return extract_release_group(filename)
+        except Exception:
+            return None
+
     def select_item(self, index):
-        """Valitse listan kohta."""
         for i, item in enumerate(self.result_items):
             if i == index:
                 item['radio'].select()
                 item['frame'].configure(fg_color=("gray75", "gray25"))
             else:
                 item['frame'].configure(fg_color=("gray94", "gray13"))
-    
+
     def confirm_selection(self):
-        """Vahvista valinta ja sulje ikkuna."""
         for item in self.result_items:
             if item['radio_var'].get():
                 self.selected = item['data']
                 break
         self.destroy()
-    
+
     def cancel_selection(self):
-        """Peruuta valinta ja sulje ikkuna."""
         self.selected = None
         self.destroy()
 
@@ -211,21 +191,23 @@ class SubtitleMatcherUI(ctk.CTk):
         self.current_movie_info = None
         self.current_poster = None
 
-        # Peruutustila
+        # UUSI: nykyinen valittu kohde + käyttäjän nimi-korjaukset
+        self.current_movie = None
+        self.current_show_name = None
+        self.movie_overrides = {}  # {str(file_path): (title, year)}
+
         self.download_thread = None
         self.is_downloading = False
 
         self.base_dir = self.get_base_dir()
         self.env_path = self.base_dir / ".env"
 
-        # User .env path (for installed version)
         self.user_env_path = Path.home() / ".subtitlematcher" / ".env"
 
         self.setup_window_icon()
         self.build_ui()
         self.load_settings()
 
-        # Set default appearance
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
 
@@ -243,129 +225,98 @@ class SubtitleMatcherUI(ctk.CTk):
                 pass
 
     def build_ui(self):
-        # Main container with two columns
         self.main_container = ctk.CTkFrame(self)
         self.main_container.pack(fill="both", expand=True, padx=10, pady=10)
 
-        # Left column - Info panel
         self.info_panel = ctk.CTkFrame(self.main_container, width=300)
         self.info_panel.pack(side="left", fill="y", padx=(0, 10))
         self.info_panel.pack_propagate(False)
 
-        # Right column - Main content
         self.content_panel = ctk.CTkFrame(self.main_container)
         self.content_panel.pack(side="right", fill="both", expand=True)
 
-        # Build info panel
         self.build_info_panel()
-
-        # Build main content
         self.build_main_content()
 
     def build_info_panel(self):
-        # Title
         title_label = ctk.CTkLabel(
-            self.info_panel,
-            text="Movie Info",
-            font=("Segoe UI", 18, "bold")
+            self.info_panel, text="Movie Info", font=("Segoe UI", 18, "bold")
         )
         title_label.pack(pady=(10, 5))
 
-        # Poster frame
         self.poster_frame = ctk.CTkFrame(self.info_panel, width=250, height=375)
         self.poster_frame.pack(pady=10, padx=10)
         self.poster_frame.pack_propagate(False)
 
-        # Poster placeholder
         self.poster_label = ctk.CTkLabel(
-            self.poster_frame,
-            text="No poster",
-            font=("Segoe UI", 24),
-            width=250,
-            height=375
+            self.poster_frame, text="No poster",
+            font=("Segoe UI", 24), width=250, height=375
         )
         self.poster_label.pack(fill="both", expand=True)
 
-        # Movie title
         self.movie_title_label = ctk.CTkLabel(
-            self.info_panel,
-            text="No movie selected",
-            font=("Segoe UI", 16, "bold"),
-            wraplength=280
+            self.info_panel, text="No movie selected",
+            font=("Segoe UI", 16, "bold"), wraplength=280
         )
         self.movie_title_label.pack(pady=(5, 0))
 
-        # Movie year
         self.movie_year_label = ctk.CTkLabel(
-            self.info_panel,
-            text="",
-            font=("Segoe UI", 12)
+            self.info_panel, text="", font=("Segoe UI", 12)
         )
         self.movie_year_label.pack()
 
-        # IMDb Rating
         self.rating_frame = ctk.CTkFrame(self.info_panel)
         self.rating_frame.pack(pady=5)
 
         self.rating_label = ctk.CTkLabel(
-            self.rating_frame,
-            text="N/A",
-            font=("Segoe UI", 14, "bold")
+            self.rating_frame, text="N/A", font=("Segoe UI", 14, "bold")
         )
         self.rating_label.pack(side="left", padx=5)
 
         self.vote_count_label = ctk.CTkLabel(
-            self.rating_frame,
-            text="(0 votes)",
-            font=("Segoe UI", 10)
+            self.rating_frame, text="(0 votes)", font=("Segoe UI", 10)
         )
         self.vote_count_label.pack(side="left", padx=5)
 
-        # Genres
         self.genres_label = ctk.CTkLabel(
-            self.info_panel,
-            text="",
-            font=("Segoe UI", 11),
-            wraplength=280
+            self.info_panel, text="", font=("Segoe UI", 11), wraplength=280
         )
         self.genres_label.pack(pady=5)
 
-        # Runtime
         self.runtime_label = ctk.CTkLabel(
-            self.info_panel,
-            text="",
-            font=("Segoe UI", 11)
+            self.info_panel, text="", font=("Segoe UI", 11)
         )
         self.runtime_label.pack()
 
-        # Overview
         overview_label = ctk.CTkLabel(
-            self.info_panel,
-            text="Overview:",
-            font=("Segoe UI", 12, "bold")
+            self.info_panel, text="Overview:", font=("Segoe UI", 12, "bold")
         )
         overview_label.pack(pady=(10, 0))
 
         self.overview_text = ctk.CTkTextbox(
-            self.info_panel,
-            height=150,
-            width=280,
-            wrap="word"
+            self.info_panel, height=150, width=280, wrap="word"
         )
         self.overview_text.pack(pady=5, padx=10, fill="both")
         self.overview_text.configure(state="disabled")
 
-        # Status bar
-        self.status_label = ctk.CTkLabel(
+        # UUSI: Muokkaa nimeä -nappi
+        self.edit_name_button = ctk.CTkButton(
             self.info_panel,
-            text="Ready",
-            font=("Segoe UI", 10),
+            text="✏️ Edit Name",
+            command=self.edit_movie_name,
+            width=200,
+            height=28,
+            font=("Segoe UI", 11)
+        )
+        self.edit_name_button.pack(pady=(10, 5))
+
+        self.status_label = ctk.CTkLabel(
+            self.info_panel, text="Ready", font=("Segoe UI", 10),
             text_color="gray"
         )
         self.status_label.pack(pady=5)
 
     def build_main_content(self):
-        # Tab view
         self.tabview = ctk.CTkTabview(self.content_panel)
         self.tabview.pack(fill="both", expand=True, padx=10, pady=10)
 
@@ -385,8 +336,7 @@ class SubtitleMatcherUI(ctk.CTk):
         self.manual_frame.pack(padx=20, pady=20, fill="both", expand=True)
 
         manual_title = ctk.CTkLabel(
-            self.manual_frame,
-            text="Manual Match",
+            self.manual_frame, text="Manual Match",
             font=("Segoe UI", 20, "bold")
         )
         manual_title.pack(pady=(10, 20))
@@ -399,43 +349,34 @@ class SubtitleMatcherUI(ctk.CTk):
         manual_description.pack(pady=(0, 15))
 
         self.video_button = ctk.CTkButton(
-            self.manual_frame,
-            text="Select Video Folder",
+            self.manual_frame, text="Select Video Folder",
             command=self.select_video_folder
         )
         self.video_button.pack(pady=5)
 
         self.video_label = ctk.CTkLabel(
-            self.manual_frame,
-            text="No video folder selected",
-            wraplength=700
+            self.manual_frame, text="No video folder selected", wraplength=700
         )
         self.video_label.pack(pady=5)
 
         self.subtitle_button = ctk.CTkButton(
-            self.manual_frame,
-            text="Select Subtitle Folder",
+            self.manual_frame, text="Select Subtitle Folder",
             command=self.select_subtitle_folder
         )
         self.subtitle_button.pack(pady=5)
 
         self.subtitle_label = ctk.CTkLabel(
-            self.manual_frame,
-            text="No subtitle folder selected",
-            wraplength=700
+            self.manual_frame, text="No subtitle folder selected", wraplength=700
         )
         self.subtitle_label.pack(pady=5)
 
         self.scan_button = ctk.CTkButton(
-            self.manual_frame,
-            text="Scan Files",
-            command=self.scan_files
+            self.manual_frame, text="Scan Files", command=self.scan_files
         )
         self.scan_button.pack(pady=(20, 5))
 
         self.copy_button = ctk.CTkButton(
-            self.manual_frame,
-            text="Match & Copy",
+            self.manual_frame, text="Match & Copy",
             command=self.match_and_copy
         )
         self.copy_button.pack(pady=5)
@@ -445,8 +386,7 @@ class SubtitleMatcherUI(ctk.CTk):
         self.smart_frame.pack(padx=20, pady=20, fill="both", expand=True)
 
         smart_title = ctk.CTkLabel(
-            self.smart_frame,
-            text="Smart Match",
+            self.smart_frame, text="Smart Match",
             font=("Segoe UI", 20, "bold")
         )
         smart_title.pack(pady=(10, 10))
@@ -458,33 +398,23 @@ class SubtitleMatcherUI(ctk.CTk):
         )
         smart_description.pack(pady=(0, 15))
 
-        # Mode selection (Movie / TV Series)
         mode_frame = ctk.CTkFrame(self.smart_frame)
         mode_frame.pack(pady=5, padx=20, fill="x")
 
-        mode_label = ctk.CTkLabel(
-            mode_frame,
-            text="Mode:",
-            font=("Segoe UI", 12)
-        )
+        mode_label = ctk.CTkLabel(mode_frame, text="Mode:", font=("Segoe UI", 12))
         mode_label.pack(side="left", padx=5)
 
         self.smart_mode_var = ctk.StringVar(value="Movie")
         self.smart_mode_menu = ctk.CTkOptionMenu(
-            mode_frame,
-            values=["Movie", "TV Series"],
-            variable=self.smart_mode_var
+            mode_frame, values=["Movie", "TV Series"], variable=self.smart_mode_var
         )
         self.smart_mode_menu.pack(side="left", padx=5)
 
-        # Language selection
         language_frame = ctk.CTkFrame(self.smart_frame)
         language_frame.pack(pady=5, padx=20, fill="x")
 
         language_label = ctk.CTkLabel(
-            language_frame,
-            text="Language:",
-            font=("Segoe UI", 12)
+            language_frame, text="Language:", font=("Segoe UI", 12)
         )
         language_label.pack(side="left", padx=5)
 
@@ -492,105 +422,71 @@ class SubtitleMatcherUI(ctk.CTk):
         self.language_menu = ctk.CTkOptionMenu(
             language_frame,
             values=[
-                "English (en)",
-                "Finnish (fi)",
-                "Swedish (sv)",
-                "Norwegian (no)",
-                "Danish (da)",
-                "Estonian (et)",
-                "Latvian (lv)",
-                "Lithuanian (lt)",
-                "German (de)",
-                "French (fr)",
-                "Spanish (es)",
-                "Italian (it)",
-                "Polish (pl)",
-                "Czech (cs)",
-                "Dutch (nl)",
-                "Portuguese (pt)",
-                "Russian (ru)"
+                "English (en)", "Finnish (fi)", "Swedish (sv)",
+                "Norwegian (no)", "Danish (da)", "Estonian (et)",
+                "Latvian (lv)", "Lithuanian (lt)", "German (de)",
+                "French (fr)", "Spanish (es)", "Italian (it)",
+                "Polish (pl)", "Czech (cs)", "Dutch (nl)",
+                "Portuguese (pt)", "Russian (ru)"
             ],
             variable=self.language_var
         )
         self.language_menu.pack(side="left", padx=5)
 
         self.smart_video_button = ctk.CTkButton(
-            self.smart_frame,
-            text="Select Video Library",
+            self.smart_frame, text="Select Video Library",
             command=self.select_smart_video_folder
         )
         self.smart_video_button.pack(pady=(20, 5))
 
         self.smart_video_label = ctk.CTkLabel(
-            self.smart_frame,
-            text="No video library selected",
-            wraplength=700
+            self.smart_frame, text="No video library selected", wraplength=700
         )
         self.smart_video_label.pack(pady=5)
 
-        # Buttons row 1
         button_frame1 = ctk.CTkFrame(self.smart_frame)
         button_frame1.pack(pady=5)
 
         self.smart_scan_button = ctk.CTkButton(
-            button_frame1,
-            text="Scan Library",
-            command=self.smart_scan,
-            width=150
+            button_frame1, text="Scan Library",
+            command=self.smart_scan, width=150
         )
         self.smart_scan_button.pack(side="left", padx=5)
 
         self.smart_download_button = ctk.CTkButton(
-            button_frame1,
-            text="Download Subtitles",
-            command=self.smart_download,
-            width=150
+            button_frame1, text="Download Subtitles",
+            command=self.smart_download, width=150
         )
         self.smart_download_button.pack(side="left", padx=5)
 
-        # Stop-nappi
         self.smart_stop_button = ctk.CTkButton(
-            button_frame1,
-            text="⏹️ Stop",
-            command=self.stop_download,
-            width=150,
-            fg_color="#8B0000",
-            hover_color="#CC0000",
-            state="disabled"
+            button_frame1, text="⏹️ Stop",
+            command=self.stop_download, width=150,
+            fg_color="#8B0000", hover_color="#CC0000", state="disabled"
         )
         self.smart_stop_button.pack(side="left", padx=5)
 
         self.smart_match_button = ctk.CTkButton(
-            button_frame1,
-            text="Auto Match & Copy",
-            command=self.smart_match_and_copy,
-            width=150
+            button_frame1, text="Auto Match & Copy",
+            command=self.smart_match_and_copy, width=150
         )
         self.smart_match_button.pack(side="left", padx=5)
 
-        # Browse subtitle file button
         button_frame2 = ctk.CTkFrame(self.smart_frame)
         button_frame2.pack(pady=5)
 
         self.browse_subtitle_button = ctk.CTkButton(
-            button_frame2,
-            text="📁 Browse subtitle file...",
-            command=self.browse_subtitle_file,
-            width=200,
-            fg_color="#2B5B2B",
-            hover_color="#3A7A3A"
+            button_frame2, text="📁 Browse subtitle file...",
+            command=self.browse_subtitle_file, width=200,
+            fg_color="#2B5B2B", hover_color="#3A7A3A"
         )
         self.browse_subtitle_button.pack(side="left", padx=5)
 
         self.browse_subtitle_label = ctk.CTkLabel(
-            button_frame2,
-            text="",
-            wraplength=300,
-            font=("Segoe UI", 10)
+            button_frame2, text="", wraplength=300, font=("Segoe UI", 10)
         )
         self.browse_subtitle_label.pack(side="left", padx=10)
 
-        # Progress bar with percentage label
         progress_frame = ctk.CTkFrame(self.smart_frame)
         progress_frame.pack(pady=15, padx=20, fill="x")
 
@@ -599,26 +495,17 @@ class SubtitleMatcherUI(ctk.CTk):
         self.progress_bar.set(0)
 
         self.progress_label = ctk.CTkLabel(
-            progress_frame,
-            text="0%",
-            font=("Segoe UI", 12, "bold"),
-            width=40
+            progress_frame, text="0%", font=("Segoe UI", 12, "bold"), width=40
         )
         self.progress_label.pack(side="right")
 
-        # Status label for current operation
         self.progress_status_label = ctk.CTkLabel(
-            self.smart_frame,
-            text="Ready",
-            font=("Segoe UI", 11),
-            wraplength=700
+            self.smart_frame, text="Ready", font=("Segoe UI", 11), wraplength=700
         )
         self.progress_status_label.pack(pady=(0, 5))
 
         self.smart_info_label = ctk.CTkLabel(
-            self.smart_frame,
-            text="Ready",
-            wraplength=700
+            self.smart_frame, text="Ready", wraplength=700
         )
         self.smart_info_label.pack(pady=10)
 
@@ -627,9 +514,7 @@ class SubtitleMatcherUI(ctk.CTk):
         self.settings_frame.pack(padx=20, pady=20, fill="both", expand=True)
 
         settings_title = ctk.CTkLabel(
-            self.settings_frame,
-            text="Settings",
-            font=("Segoe UI", 20, "bold")
+            self.settings_frame, text="Settings", font=("Segoe UI", 20, "bold")
         )
         settings_title.pack(pady=(10, 20))
 
@@ -640,7 +525,6 @@ class SubtitleMatcherUI(ctk.CTk):
         )
         settings_description.pack(pady=(0, 20))
 
-        # === SubDL API Key (Recommended - PRIMARY) ===
         ctk.CTkLabel(
             self.settings_frame,
             text="SubDL API Key (Recommended - PRIMARY)",
@@ -648,44 +532,33 @@ class SubtitleMatcherUI(ctk.CTk):
         ).pack(pady=(10, 5))
 
         self.subdl_entry = ctk.CTkEntry(
-            self.settings_frame,
-            width=600,
-            show="*"
+            self.settings_frame, width=600, show="*"
         )
         self.subdl_entry.pack(pady=5)
 
         subdl_help = ctk.CTkLabel(
-            self.settings_frame,
-            text="Get your API key at: https://subdl.com",
-            font=("Segoe UI", 10),
-            text_color="gray"
+            self.settings_frame, text="Get your API key at: https://subdl.com",
+            font=("Segoe UI", 10), text_color="gray"
         )
         subdl_help.pack(pady=(0, 10))
 
-        # === TMDB API Key ===
         ctk.CTkLabel(
             self.settings_frame,
             text="TMDB API Key (for IMDb ID lookup & posters)"
         ).pack(pady=(20, 5))
 
         self.tmdb_entry = ctk.CTkEntry(
-            self.settings_frame,
-            width=600,
-            show="*"
+            self.settings_frame, width=600, show="*"
         )
         self.tmdb_entry.pack(pady=5)
 
-        # Show API Keys checkbox
         self.show_keys_var = ctk.BooleanVar(value=False)
         self.show_keys_checkbox = ctk.CTkCheckBox(
-            self.settings_frame,
-            text="Show API Keys",
-            variable=self.show_keys_var,
-            command=self.toggle_key_visibility
+            self.settings_frame, text="Show API Keys",
+            variable=self.show_keys_var, command=self.toggle_key_visibility
         )
         self.show_keys_checkbox.pack(pady=10)
 
-        # Settings file location
         self.env_location_label = ctk.CTkLabel(
             self.settings_frame,
             text="Settings file: " + str(self.user_env_path),
@@ -694,16 +567,12 @@ class SubtitleMatcherUI(ctk.CTk):
         self.env_location_label.pack(pady=(20, 5))
 
         self.save_settings_button = ctk.CTkButton(
-            self.settings_frame,
-            text="Save Settings",
-            command=self.save_settings
+            self.settings_frame, text="Save Settings", command=self.save_settings
         )
         self.save_settings_button.pack(pady=(20, 5))
 
         self.settings_status_label = ctk.CTkLabel(
-            self.settings_frame,
-            text="",
-            wraplength=700
+            self.settings_frame, text="", wraplength=700
         )
         self.settings_status_label.pack(pady=10)
 
@@ -717,7 +586,6 @@ class SubtitleMatcherUI(ctk.CTk):
 
     def load_settings(self):
         env_to_load = None
-
         if self.user_env_path.exists():
             env_to_load = self.user_env_path
         elif self.env_path.exists():
@@ -726,7 +594,6 @@ class SubtitleMatcherUI(ctk.CTk):
             return
 
         values = {}
-
         try:
             with open(env_to_load, "r", encoding="utf-8") as file:
                 for line in file:
@@ -768,9 +635,7 @@ class SubtitleMatcherUI(ctk.CTk):
             Config.print_status()
             self.smart_matcher = SmartMatcher()
 
-            self.settings_status_label.configure(
-                text="Settings saved successfully."
-            )
+            self.settings_status_label.configure(text="Settings saved successfully.")
             self.log_message(f"Settings saved to: {self.user_env_path}")
 
         except Exception as e:
@@ -784,9 +649,7 @@ class SubtitleMatcherUI(ctk.CTk):
         self.help_frame.pack(padx=20, pady=20, fill="both", expand=True)
 
         help_title = ctk.CTkLabel(
-            self.help_frame,
-            text="Help",
-            font=("Segoe UI", 20, "bold")
+            self.help_frame, text="Help", font=("Segoe UI", 20, "bold")
         )
         help_title.pack(pady=(10, 15))
 
@@ -821,6 +684,9 @@ Steps:
 9. Click Download Subtitles to fetch subtitles.
 10. Click Auto Match & Copy to rename and copy.
 
+If a movie title is detected incorrectly, use the "✏️ Edit Name"
+button in the info panel to correct it before downloading subtitles.
+
 TV Series filename examples:
   Show.Name.S01E01.mkv
   Show Name - S01E01.mp4
@@ -849,9 +715,7 @@ If automatic detection fails, use Manual Match.
 """
 
         self.help_textbox = ctk.CTkTextbox(
-            self.help_frame,
-            width=800,
-            height=500
+            self.help_frame, width=800, height=500
         )
         self.help_textbox.pack(fill="both", expand=True, padx=10, pady=10)
         self.help_textbox.insert("1.0", help_text)
@@ -862,48 +726,33 @@ If automatic detection fails, use Manual Match.
         self.log_frame.pack(pady=(0, 10), padx=10, fill="both", expand=False)
 
         log_title = ctk.CTkLabel(
-            self.log_frame,
-            text="Log",
-            font=("Segoe UI", 14, "bold")
+            self.log_frame, text="Log", font=("Segoe UI", 14, "bold")
         )
         log_title.pack(anchor="w", padx=10, pady=(5, 0))
 
-        self.result_box = ctk.CTkTextbox(
-            self.log_frame,
-            height=150
-        )
+        self.result_box = ctk.CTkTextbox(self.log_frame, height=150)
         self.result_box.pack(pady=5, padx=10, fill="both", expand=True)
 
     # === STOP ===
 
     def stop_download(self):
-        """Stop the current download process gracefully"""
         try:
             if self.is_downloading:
-                # Aseta ensin napit disabled, jotta käyttäjä ei voi painaa uudelleen
                 self.smart_stop_button.configure(state="disabled", text="Stopping...")
                 self.progress_status_label.configure(text="Stopping...")
                 self.log_message("⏹️ Stopping download...")
-                
-                # Kutsu stop-metodia
                 self.smart_matcher.stop("User requested stop")
-                
-                # Aseta is_downloading False, jotta UI tietää että lataus on pysäytetty
                 self.is_downloading = False
-                
-                # Päivitä UI
                 self._set_buttons_enabled(True)
                 self.smart_info_label.configure(text="Stopped by user")
                 self.progress_status_label.configure(text="Stopped")
                 self.log_message("⏹️ Download stopped successfully")
         except Exception as e:
             self.log_message(f"⚠️ Error stopping: {e}")
-            # Pakota napit päälle virheen sattuessa
             self._set_buttons_enabled(True)
             self.smart_stop_button.configure(state="disabled", text="⏹️ Stop")
 
     def _update_progress_ui(self, progress: float, status: str):
-        """Paivita progress UI"""
         percent = int(progress)
         self.progress_bar.set(progress / 100)
         self.progress_label.configure(text=f"{percent}%")
@@ -911,11 +760,9 @@ If automatic detection fails, use Manual Match.
             self.progress_status_label.configure(text=status)
 
     def _update_status_ui(self, message: str):
-        """Paivita status UI"""
         self.progress_status_label.configure(text=message)
 
     def _set_buttons_enabled(self, enabled: bool):
-        """Ota kayttoon/poista kaytosta napit"""
         state = "normal" if enabled else "disabled"
         self.smart_scan_button.configure(state=state)
         self.smart_download_button.configure(state=state)
@@ -924,6 +771,7 @@ If automatic detection fails, use Manual Match.
         self.language_menu.configure(state=state)
         self.smart_video_button.configure(state=state)
         self.browse_subtitle_button.configure(state=state)
+        self.edit_name_button.configure(state=state)
 
         if enabled:
             self.smart_stop_button.configure(state="disabled", text="⏹️ Stop")
@@ -936,7 +784,6 @@ If automatic detection fails, use Manual Match.
 
     def validate_api_keys_for_smart_match(self):
         Config.load()
-
         subdl_key = Config.SUBDL_API_KEY
         tmdb_key = Config.TMDB_API_KEY
 
@@ -961,7 +808,6 @@ If automatic detection fails, use Manual Match.
                     print(f"Error reading .env: {e}")
 
         missing_keys = []
-
         if not subdl_key:
             missing_keys.append("SUBDL_API_KEY (Recommended - PRIMARY)")
         if not tmdb_key:
@@ -974,7 +820,6 @@ If automatic detection fails, use Manual Match.
 
         Config.SUBDL_API_KEY = subdl_key
         Config.TMDB_API_KEY = tmdb_key
-
         self.smart_matcher = SmartMatcher()
         return True
 
@@ -1003,18 +848,15 @@ If automatic detection fails, use Manual Match.
 
     def scan_files(self):
         self.clear_log()
-
         if not self.video_folder:
             self.log_message("Select video folder first")
             return
-
         if not self.subtitle_folder:
             self.log_message("Select subtitle folder first")
             return
 
         videos = scan_videos(self.video_folder)
         subtitles = scan_subtitles(self.subtitle_folder)
-
         self.matches = find_matches(videos, subtitles)
 
         self.log_message("Found " + str(len(videos)) + " video files")
@@ -1025,40 +867,32 @@ If automatic detection fails, use Manual Match.
         self.log_message("-" * 50)
         for video in videos[:20]:
             self.log_message("  " + video.name)
-
         if len(videos) > 20:
             self.log_message("  ... and " + str(len(videos) - 20) + " more")
 
         self.log_message("")
         self.log_message("SUBTITLES:")
         self.log_message("-" * 50)
-
         for subtitle in subtitles[:20]:
             self.log_message("  " + subtitle.name)
-
         if len(subtitles) > 20:
             self.log_message("  ... and " + str(len(subtitles) - 20) + " more")
 
         self.log_message("")
         self.log_message("MATCHES (" + str(len(self.matches)) + "):")
         self.log_message("-" * 50)
-
         for video, subtitle in self.matches[:20]:
             self.log_message("  " + video.name)
             self.log_message("    -> " + subtitle.name)
-
         if len(self.matches) > 20:
             self.log_message("  ... and " + str(len(self.matches) - 20) + " more")
 
     def match_and_copy(self):
         self.clear_log()
-
         if not self.matches:
             self.log_message("No matches found. Run Scan Files first.")
             return
-
         copied, skipped = copy_matches(self.matches)
-
         self.log_message("Copied: " + str(copied))
         self.log_message("Skipped (already exists): " + str(skipped))
         self.log_message("")
@@ -1079,68 +913,54 @@ If automatic detection fails, use Manual Match.
         end = display.find(")")
         return display[start:end] if start > 0 and end > start else "en"
 
-    # === UUSI: Selaa tekstitystiedosto ===
+    # === BROWSE SUBTITLE FILE ===
 
     def browse_subtitle_file(self):
-        """Avaa tiedostonvalintadialogi .srt-tiedoston valintaan"""
-        # Tarkista että video on valittu
         if not self.smart_video_folder:
-            messagebox.showwarning("Virhe", "Valitse ensin videokirjasto (Smart Match -välilehti).")
+            messagebox.showwarning(
+                "Error", "Select a video library first (Smart Match tab)."
+            )
             return
 
-        # Valitse tiedosto
         file_path = filedialog.askopenfilename(
-            title="Valitse tekstitystiedosto",
-            filetypes=[("Tekstitystiedostot", "*.srt"), ("Kaikki tiedostot", "*.*")]
+            title="Select subtitle file",
+            filetypes=[("Subtitle files", "*.srt"), ("All files", "*.*")]
         )
-        
+
         if not file_path:
             return
 
-        # Tarkista että tiedosto on .srt
         if not file_path.lower().endswith('.srt'):
-            messagebox.showwarning("Virhe", "Valitse .srt-tiedosto.")
+            messagebox.showwarning("Error", "Select a .srt file.")
             return
 
-        self.log_message(f"📂 Valittu tekstitystiedosto: {file_path}")
+        self.log_message(f"📂 Selected subtitle file: {file_path}")
         self.browse_subtitle_label.configure(text=Path(file_path).name)
 
-        # Kysy käyttäjältä, mihin videoon tämä liitetään
         self.show_video_selection_for_subtitle(file_path)
 
     def show_video_selection_for_subtitle(self, subtitle_path):
-        """Näytä lista videoista, joihin tekstitys voidaan liittää."""
-        # Skannaa videot
         mode = self.smart_mode_var.get()
-        
+
         if mode == "Movie":
             videos = self.smart_matcher.scan_movie_library(self.smart_video_folder)
             if not videos:
-                messagebox.showinfo("Ei videoita", "Ei löytynyt elokuvia kirjastosta.")
+                messagebox.showinfo("No Videos", "No movies found in the library.")
                 return
-            
-            # Jos vain yksi video, kopioi suoraan
             if len(videos) == 1:
                 self.copy_subtitle_to_video(subtitle_path, videos[0].file_path)
                 return
-            
-            # Muuten näytä valintaikkuna
             self.show_video_selection_dialog(subtitle_path, videos)
         else:
-            # TV Series - etsi oikea jakso
             episodes = self.smart_matcher.scan_video_library(self.smart_video_folder)
             if not episodes:
-                messagebox.showinfo("Ei videoita", "Ei löytynyt jaksoja kirjastosta.")
+                messagebox.showinfo("No Videos", "No episodes found in the library.")
                 return
-            
-            # Yritä tunnistaa jakso tekstityksen nimestä
             sub_name = Path(subtitle_path).stem
             matched_episodes = []
-            
             for ep in episodes:
                 if ep.show_name.lower() in sub_name.lower():
                     matched_episodes.append(ep)
-            
             if len(matched_episodes) == 1:
                 self.copy_subtitle_to_video(subtitle_path, matched_episodes[0].file_path)
                 return
@@ -1150,24 +970,20 @@ If automatic detection fails, use Manual Match.
                 self.show_episode_selection_dialog(subtitle_path, episodes)
 
     def show_video_selection_dialog(self, subtitle_path, videos):
-        """Näytä valintaikkuna elokuville."""
         dialog = ctk.CTkToplevel(self)
-        dialog.title("Valitse video")
+        dialog.title("Select video")
         dialog.geometry("500x400")
         dialog.transient(self)
         dialog.grab_set()
 
         label = ctk.CTkLabel(
-            dialog,
-            text="Valitse video, johon tekstitys liitetään:",
+            dialog, text="Select the video to attach the subtitle to:",
             font=("Segoe UI", 12)
         )
         label.pack(pady=10)
 
-        # Lista
         list_frame = ctk.CTkFrame(dialog)
         list_frame.pack(fill="both", expand=True, padx=10, pady=5)
-
         list_widget = ctk.CTkScrollableFrame(list_frame)
         list_widget.pack(fill="both", expand=True)
 
@@ -1178,42 +994,32 @@ If automatic detection fails, use Manual Match.
                 list_widget,
                 text=f"{video.title} ({video.year or 'N/A'}) - {video.file_path.name}",
                 command=lambda v=video: [selected_video.__setitem__(0, v), dialog.destroy()],
-                width=450,
-                anchor="w"
+                width=450, anchor="w"
             )
             btn.pack(pady=2, padx=5, fill="x")
 
-        cancel_btn = ctk.CTkButton(
-            dialog,
-            text="Peruuta",
-            command=dialog.destroy,
-            width=100
-        )
+        cancel_btn = ctk.CTkButton(dialog, text="Cancel", command=dialog.destroy, width=100)
         cancel_btn.pack(pady=10)
 
         dialog.wait_window()
-
         if selected_video[0]:
             self.copy_subtitle_to_video(subtitle_path, selected_video[0].file_path)
 
     def show_episode_selection_dialog(self, subtitle_path, episodes):
-        """Näytä valintaikkuna TV-jaksoille."""
         dialog = ctk.CTkToplevel(self)
-        dialog.title("Valitse jakso")
+        dialog.title("Select Episode")
         dialog.geometry("500x400")
         dialog.transient(self)
         dialog.grab_set()
 
         label = ctk.CTkLabel(
-            dialog,
-            text="Valitse jakso, johon tekstitys liitetään:",
+            dialog, text="Select the episode to attach the subtitle to:",
             font=("Segoe UI", 12)
         )
         label.pack(pady=10)
 
         list_frame = ctk.CTkFrame(dialog)
         list_frame.pack(fill="both", expand=True, padx=10, pady=5)
-
         list_widget = ctk.CTkScrollableFrame(list_frame)
         list_widget.pack(fill="both", expand=True)
 
@@ -1224,80 +1030,61 @@ If automatic detection fails, use Manual Match.
                 list_widget,
                 text=f"{ep.show_name} S{ep.season:02d}E{ep.episode:02d} - {ep.file_path.name}",
                 command=lambda e=ep: [selected_episode.__setitem__(0, e), dialog.destroy()],
-                width=450,
-                anchor="w"
+                width=450, anchor="w"
             )
             btn.pack(pady=2, padx=5, fill="x")
 
         if len(episodes) > 50:
             info = ctk.CTkLabel(
-                list_widget,
-                text=f"... ja {len(episodes) - 50} muuta jaksoa",
+                list_widget, text=f"... and {len(episodes) - 50} other episodes",
                 text_color="gray"
             )
             info.pack(pady=5)
 
-        cancel_btn = ctk.CTkButton(
-            dialog,
-            text="Peruuta",
-            command=dialog.destroy,
-            width=100
-        )
+        cancel_btn = ctk.CTkButton(dialog, text="Cancel", command=dialog.destroy, width=100)
         cancel_btn.pack(pady=10)
 
         dialog.wait_window()
-
         if selected_episode[0]:
             self.copy_subtitle_to_video(subtitle_path, selected_episode[0].file_path)
 
     def copy_subtitle_to_video(self, subtitle_path, video_path):
-        """Kopioi tekstitystiedoston videon viereen oikealla nimellä."""
         try:
             video_dir = Path(video_path).parent
             video_stem = Path(video_path).stem
-            subtitle_stem = Path(subtitle_path).stem
-            
-            # Tarkista onko jo olemassa
             dest_path = video_dir / f"{video_stem}.srt"
-            
+
             if dest_path.exists():
-                # Kysy ylikirjoitetaanko
                 overwrite = messagebox.askyesno(
-                    "Tiedosto on olemassa",
-                    f"Tiedosto {dest_path.name} on jo olemassa.\n\nHaluatko korvata sen?"
+                    "File Exists",
+                    f"File {dest_path.name} already exists.\n\nDo you want to overwrite it?"
                 )
                 if not overwrite:
-                    self.log_message(f"⏭️ Ohitettiin: {dest_path.name}")
-                    self.browse_subtitle_label.configure(text="Ohitettu")
+                    self.log_message(f"⏭️ Skipped: {dest_path.name}")
+                    self.browse_subtitle_label.configure(text="Skipped")
                     return
-            
-            # Kopioi tiedosto
+
             import shutil
             shutil.copy2(subtitle_path, dest_path)
-            
-            self.log_message(f"✅ Kopioitu: {subtitle_path} -> {dest_path}")
-            self.browse_subtitle_label.configure(text=f"Kopioitu: {dest_path.name}")
-            
-            # Päivitä info
-            self.smart_info_label.configure(text=f"Tekstitys kopioitu: {dest_path.name}")
-            
-            # Kysy haluaako käyttäjä lisätä toisen
+
+            self.log_message(f"✅ Copied: {subtitle_path} -> {dest_path}")
+            self.browse_subtitle_label.configure(text=f"Copied: {dest_path.name}")
+            self.smart_info_label.configure(text=f"Subtitle copied: {dest_path.name}")
+
             another = messagebox.askyesno(
-                "Valmis",
-                f"Tekstitys kopioitu onnistuneesti!\n\n{dest_path.name}\n\nHaluatko lisätä toisen tekstityksen?"
+                "Done",
+                f"Subtitle copied successfully!\n\n{dest_path.name}\n\nDo you want to add another subtitle?"
             )
             if another:
                 self.browse_subtitle_file()
-                
+
         except Exception as e:
-            self.log_message(f"❌ Virhe kopioinnissa: {e}")
-            messagebox.showerror("Virhe", f"Kopiointi epäonnistui:\n{str(e)}")
+            self.log_message(f"❌ Copy error: {e}")
+            messagebox.showerror("Error", f"Copy failed:\n{str(e)}")
 
     def smart_scan(self):
         self.clear_log()
-
         mode = self.smart_mode_var.get()
-
         if not self.smart_video_folder:
             self.log_message("Select video library first")
             return
@@ -1308,14 +1095,12 @@ If automatic detection fails, use Manual Match.
         self.log_message("")
 
         self._set_buttons_enabled(False)
-
         thread = threading.Thread(target=self._run_smart_scan)
         thread.daemon = True
         thread.start()
 
     def _run_smart_scan(self):
         try:
-            # Reset progress
             self.after(0, lambda: self.progress_bar.set(0))
             self.after(0, lambda: self.progress_label.configure(text="0%"))
             self.after(0, lambda: self.progress_status_label.configure(text="Scanning..."))
@@ -1324,26 +1109,20 @@ If automatic detection fails, use Manual Match.
 
             if mode == "Movie":
                 movies = self.smart_matcher.scan_movie_library(self.smart_video_folder)
-
                 self.after(0, lambda: self.log_message("Found " + str(len(movies)) + " movie files"))
 
                 if movies:
-                    if movies:
-                        self.after(0, lambda: self.update_movie_info(movies[0]))
-
+                    self.after(0, lambda: self.update_movie_info(movies[0]))
                     for movie in movies[:10]:
                         year_str = f" ({movie.year})" if movie.year else ""
-                        self.after(0, lambda m=movie: self.log_message(f"  {m.title}{year_str}"))
-
+                        self.after(0, lambda m=movie, y=year_str: self.log_message(f"  {m.title}{y}"))
                     self.after(0, lambda: self.smart_info_label.configure(
                         text="Scan complete: " + str(len(movies)) + " movies found"
                     ))
                 else:
                     self.after(0, lambda: self.smart_info_label.configure(text="No movies found"))
             else:
-                # TV Series mode
                 episodes = self.smart_matcher.scan_video_library(self.smart_video_folder)
-
                 self.after(0, lambda: self.log_message("Found " + str(len(episodes)) + " video files"))
 
                 if episodes:
@@ -1354,10 +1133,7 @@ If automatic detection fails, use Manual Match.
                     self.after(0, lambda: self.log_message("Show: " + show_name))
                     self.after(0, lambda: self.log_message("Season: " + str(season)))
                     self.after(0, lambda: self.log_message("Episodes: " + str(season_count)))
-
-                    # Update info panel for TV show
                     self.after(0, lambda: self.update_show_info(show_name))
-
                     self.after(0, lambda: self.smart_info_label.configure(
                         text="Scan complete: " + str(len(episodes)) + " episodes found"
                     ))
@@ -1376,9 +1152,11 @@ If automatic detection fails, use Manual Match.
             self.after(0, lambda: self._set_buttons_enabled(True))
 
     def update_show_info(self, show_name: str):
-        """Update info panel with TV show details."""
         try:
-            # Find show ID
+            # UUSI: Save nykyinen kohde
+            self.current_show_name = show_name
+            self.current_movie = None
+
             show_id = self.smart_matcher.find_show_id(show_name)
             if not show_id:
                 self.movie_title_label.configure(text=show_name)
@@ -1394,124 +1172,205 @@ If automatic detection fails, use Manual Match.
                 self.poster_label.configure(text="No poster", image="")
                 return
 
-            # Get show details
             details = self.smart_matcher.get_show_details(show_id)
             if not details:
                 return
 
-            # Update labels
             self.movie_title_label.configure(text=details.get("title", show_name))
             year = details.get("year", "")
             self.movie_year_label.configure(text=str(year) if year else "")
-            
-            # Rating
+
             rating = details.get("rating", 0)
             votes = details.get("vote_count", 0)
             self.rating_label.configure(text=f"⭐ {rating:.1f}" if rating > 0 else "⭐ N/A")
             self.vote_count_label.configure(text=f"({votes:,} votes)" if votes > 0 else "")
-            
-            # Genres
+
             genres = details.get("genres", [])
             self.genres_label.configure(text=", ".join(genres[:3]) if genres else "")
-            
-            # Runtime
             self.runtime_label.configure(text="TV Series")
-            
-            # Overview
+
             overview = details.get("overview", "")
             self.overview_text.configure(state="normal")
             self.overview_text.delete("1.0", "end")
             self.overview_text.insert("1.0", overview if overview else "No overview available.")
             self.overview_text.configure(state="disabled")
-            
-            # Poster
+
             poster_path = details.get("poster_path")
             if poster_path:
                 self.load_poster(poster_path)
             else:
                 self.poster_label.configure(text="No poster", image="")
-            
+
             self.status_label.configure(text=f"Loaded: {details.get('title', show_name)}")
-            
+
         except Exception as e:
             self.log_message(f"Error updating show info: {e}")
 
     def update_movie_info(self, movie):
-        """Update info panel with movie details."""
         try:
-            # Get TMDB ID
+            # UUSI: Save nykyinen kohde
+            self.current_movie = movie
+            self.current_show_name = None
+
             tmdb_id = self.smart_matcher.find_movie_id(movie.title, movie.year)
             if not tmdb_id:
                 return
-            
-            # Get movie details from TMDB
             details = self.smart_matcher.get_movie_details(tmdb_id)
             if not details:
                 return
-            
-            # Update labels
+
             self.movie_title_label.configure(text=details.get("title", movie.title))
             self.movie_year_label.configure(text=str(details.get("year", "")))
-            
-            # Rating
+
             rating = details.get("rating", 0)
             votes = details.get("vote_count", 0)
             self.rating_label.configure(text=f"⭐ {rating:.1f}" if rating > 0 else "⭐ N/A")
             self.vote_count_label.configure(text=f"({votes:,} votes)" if votes > 0 else "")
-            
-            # Genres
+
             genres = details.get("genres", [])
             self.genres_label.configure(text=", ".join(genres[:3]) if genres else "")
-            
-            # Runtime
+
             runtime = details.get("runtime", 0)
             if runtime > 0:
                 hours = runtime // 60
                 minutes = runtime % 60
-                self.runtime_label.configure(text=f"{hours}h {minutes}min" if hours > 0 else f"{minutes}min")
+                self.runtime_label.configure(
+                    text=f"{hours}h {minutes}min" if hours > 0 else f"{minutes}min"
+                )
             else:
                 self.runtime_label.configure(text="")
-            
-            # Overview
+
             overview = details.get("overview", "")
             self.overview_text.configure(state="normal")
             self.overview_text.delete("1.0", "end")
             self.overview_text.insert("1.0", overview if overview else "No overview available.")
             self.overview_text.configure(state="disabled")
-            
-            # Poster
+
             poster_path = details.get("poster_path")
             if poster_path:
                 self.load_poster(poster_path)
-            
+
             self.status_label.configure(text=f"Loaded: {details.get('title', movie.title)}")
-            
+
         except Exception as e:
             self.log_message(f"Error updating movie info: {e}")
 
     def load_poster(self, poster_path):
-        """Load and display movie poster using CTkImage."""
         try:
-            # TMDB poster URL
             poster_url = f"https://image.tmdb.org/t/p/w500{poster_path}"
-            
-            # Download poster
             response = requests.get(poster_url, timeout=10)
             if response.status_code == 200:
                 image_data = response.content
                 image = Image.open(BytesIO(image_data))
-                
-                # Resize to fit poster frame
                 image = image.resize((250, 375), Image.Resampling.LANCZOS)
-                
-                # Convert to CTkImage (not PhotoImage)
                 ctk_image = ctk.CTkImage(light_image=image, dark_image=image, size=(250, 375))
-                
-                # Update label
                 self.poster_label.configure(image=ctk_image, text="")
-                self.poster_label.image = ctk_image  # Keep reference
+                self.poster_label.image = ctk_image
         except Exception as e:
             print(f"Error loading poster: {e}")
+
+    # === UUSI: Muokkaa nimeä ===
+
+    def edit_movie_name(self):
+        """Avaa dialogin jossa käyttäjä voi korjata elokuvan/sarjan nimen ja vuoden."""
+        if not self.current_movie and not self.current_show_name:
+            messagebox.showinfo(
+                "No Selection",
+                "Select a movie or show first (Scan Library)."
+            )
+            return
+
+        if self.current_movie:
+            current_title = self.current_movie.title
+            current_year = self.current_movie.year
+            dialog_title = "Edit Movie Name"
+            is_movie = True
+        else:
+            current_title = self.current_show_name
+            current_year = None
+            dialog_title = "Edit Show Name"
+            is_movie = False
+
+        dialog = ctk.CTkToplevel(self)
+        dialog.title(dialog_title)
+        dialog.geometry("500x300")
+        dialog.transient(self)
+        dialog.grab_set()
+
+        label = ctk.CTkLabel(
+            dialog,
+            text="Fix the title and year for better TMDB/SubDL matching:",
+            font=("Segoe UI", 12)
+        )
+        label.pack(pady=(15, 10), padx=10)
+
+        title_label = ctk.CTkLabel(dialog, text="Title:", font=("Segoe UI", 11))
+        title_label.pack(anchor="w", padx=20)
+
+        title_entry = ctk.CTkEntry(dialog, width=440)
+        title_entry.insert(0, current_title)
+        title_entry.pack(pady=(0, 10), padx=20)
+
+        year_entry = None
+        if is_movie:
+            year_label = ctk.CTkLabel(dialog, text="Year:", font=("Segoe UI", 11))
+            year_label.pack(anchor="w", padx=20)
+
+            year_entry = ctk.CTkEntry(dialog, width=120)
+            if current_year:
+                year_entry.insert(0, str(current_year))
+            year_entry.pack(pady=(0, 10), anchor="w", padx=20)
+
+        def save_and_close():
+            new_title = title_entry.get().strip()
+            if not new_title:
+                messagebox.showwarning("Virhe", "Title cannot be empty.")
+                return
+
+            new_year = None
+            if year_entry is not None:
+                y = year_entry.get().strip()
+                if y:
+                    try:
+                        new_year = int(y)
+                    except ValueError:
+                        messagebox.showwarning("Virhe", "Year must be a number.")
+                        return
+
+            if is_movie and self.current_movie:
+                old_title = self.current_movie.title
+                old_year = self.current_movie.year
+                self.current_movie.title = new_title
+                self.current_movie.year = new_year
+                self.movie_overrides[str(self.current_movie.file_path)] = (new_title, new_year)
+                self.log_message(
+                    f"✏️ Name fixed: '{old_title} ({old_year})' -> "
+                    f"'{new_title} ({new_year})'"
+                )
+            elif not is_movie and self.current_show_name:
+                old = self.current_show_name
+                self.current_show_name = new_title
+                self.log_message(f"✏️ Show name fixed: '{old}' -> '{new_title}'")
+
+            dialog.destroy()
+
+            if is_movie and self.current_movie:
+                self.update_movie_info(self.current_movie)
+            elif self.current_show_name:
+                self.update_show_info(self.current_show_name)
+
+        button_frame = ctk.CTkFrame(dialog)
+        button_frame.pack(pady=15)
+
+        save_btn = ctk.CTkButton(
+            button_frame, text="Save", command=save_and_close, width=120
+        )
+        save_btn.pack(side="left", padx=5)
+
+        cancel_btn = ctk.CTkButton(
+            button_frame, text="Cancel", command=dialog.destroy, width=120
+        )
+        cancel_btn.pack(side="left", padx=5)
 
     def smart_download(self):
         self.clear_log()
@@ -1531,8 +1390,7 @@ If automatic detection fails, use Manual Match.
         self.log_message("Starting download process...")
 
         self._set_buttons_enabled(False)
-        
-        # Aseta progress callbackit
+
         self.smart_matcher.set_callbacks(
             progress_callback=self._update_progress_ui,
             status_callback=self._update_status_ui
@@ -1550,7 +1408,6 @@ If automatic detection fails, use Manual Match.
             else:
                 self._run_tv_download(language_code)
         except Exception as e:
-            # Tarkista onko peruutus
             if self.smart_matcher.is_stopped():
                 self.after(0, lambda: self.log_message("⏹️ Download stopped by user"))
                 self.after(0, lambda: self.smart_info_label.configure(text="Stopped"))
@@ -1558,105 +1415,125 @@ If automatic detection fails, use Manual Match.
                 self.after(0, lambda: self.log_message(f"❌ Error: {str(e)}"))
                 self.after(0, lambda: self.smart_info_label.configure(text=f"Error: {str(e)}"))
         finally:
-            # Tämä ajetaan aina, mutta jos sovellus on kaatunut, tämä voi aiheuttaa ongelmia
             try:
                 self.after(0, lambda: self._set_buttons_enabled(True))
                 self.after(0, lambda: self.smart_stop_button.configure(state="disabled", text="⏹️ Stop"))
                 self.after(0, lambda: self.progress_status_label.configure(text="Ready"))
             except:
-                pass  # Estä kaatuminen
+                pass
 
     def _run_tv_download(self, language_code):
         episodes = self.smart_matcher.scan_video_library(self.smart_video_folder)
-    
+
         if not episodes:
             self.after(0, lambda: self.log_message("No episodes found"))
             return
-    
+
         show_name = episodes[0].show_name
         self.after(0, lambda: self.log_message("Searching for: " + show_name))
-    
+
         show_id = self.smart_matcher.find_show_id(show_name)
         if not show_id:
             self.after(0, lambda: self.log_message("Could not find show: " + show_name))
             return
-    
+
         imdb_id = self.smart_matcher.get_imdb_id(show_id)
         if not imdb_id:
             self.after(0, lambda: self.log_message("Could not get IMDB ID"))
             return
-    
+
         self.after(0, lambda: self.log_message("IMDB ID: " + imdb_id))
-    
+
         total = len(episodes)
         self.smart_matcher.total_episodes = total
         self.smart_matcher.processed_episodes = 0
         self.smart_matcher.failed_episodes = []
         downloaded = 0
-    
+
         for i, episode in enumerate(episodes):
-            # Tarkista peruutus
             if self.smart_matcher.is_stopped():
                 self.after(0, lambda: self.log_message("Download stopped by user"))
                 break
-                
+
             progress = ((i + 1) / total) * 100
-            
-            # Update progress bar and percentage
-            self.after(0, lambda p=progress: self._update_progress_ui(p, f"Processing: S{episode.season:02d}E{episode.episode:02d}"))
-    
-            subtitle_file = self.smart_matcher.download_subtitles_for_episode(
-                episode,
-                imdb_id,
-                language_code
-            )
-    
-            self.smart_matcher.processed_episodes = i + 1
-            
-            if subtitle_file:
-                downloaded += 1
-                self.after(
-                    0,
-                    lambda f=subtitle_file: self.log_message(f"  Downloaded: {f.name}")
+            self.after(0, lambda p=progress, e=episode: self._update_progress_ui(
+                p, f"Processing: S{e.season:02d}E{e.episode:02d}"
+            ))
+
+            try:
+                candidates = self.smart_matcher.get_episode_subtitle_candidates(
+                    episode, imdb_id, language_code
+                )
+            except Exception as e:
+                self.after(0, lambda e=episode, err=e: self.log_message(
+                    f"  Error getting candidates for S{e.season:02d}E{e.episode:02d}: {err}"
+                ))
+                continue
+
+            if not candidates:
+                self.after(0, lambda e=episode: self.log_message(
+                    f"  No subtitle found for S{e.season:02d}E{e.episode:02d}"
+                ))
+                continue
+
+            subtitle_file = None
+            if candidates[0].get("is_local"):
+                subtitle_file = self.smart_matcher.download_specific_episode_subtitle(
+                    episode, candidates[0]
                 )
             else:
-                self.after(
-                    0,
-                    lambda e=episode: self.log_message(f"  No subtitle found for S{e.season:02d}E{e.episode:02d}")
+                selected = [None]
+                done = threading.Event()
+
+                def show_and_wait(e=episode, c=candidates):
+                    try:
+                        dlg = SubtitleSelectionDialog(
+                            self, c, video_filename=e.file_path.name
+                        )
+                        self.wait_window(dlg)
+                        selected[0] = dlg.selected
+                    finally:
+                        done.set()
+
+                self.after(0, show_and_wait)
+                done.wait()
+
+                if selected[0] is None:
+                    self.after(0, lambda e=episode: self.log_message(
+                        f"  ⏭️ Ohitettu: S{e.season:02d}E{e.episode:02d}"
+                    ))
+                    continue
+
+                subtitle_file = self.smart_matcher.download_specific_episode_subtitle(
+                    episode, selected[0]
                 )
-    
+
+            self.smart_matcher.processed_episodes = i + 1
+
+            if subtitle_file:
+                downloaded += 1
+                self.after(0, lambda f=subtitle_file: self.log_message(f"  Downloaded: {f.name}"))
+            else:
+                self.after(0, lambda e=episode: self.log_message(
+                    f"  Download failed: S{e.season:02d}E{e.episode:02d}"
+                ))
+
         self.after(0, lambda: self.log_message(""))
-        self.after(
-            0,
-            lambda: self.log_message("Download Summary:")
-        )
-        self.after(
-            0,
-            lambda: self.log_message(f"  Successful: {downloaded}/{total} episodes")
-        )
+        self.after(0, lambda: self.log_message("Download Summary:"))
+        self.after(0, lambda: self.log_message(f"  Successful: {downloaded}/{total} episodes"))
         if downloaded < total:
-            self.after(
-                0,
-                lambda: self.log_message(f"  Failed: {total - downloaded} episodes")
-            )
+            self.after(0, lambda: self.log_message(f"  Failed: {total - downloaded} episodes"))
+
         if self.smart_matcher.is_stopped():
-            self.after(
-                0,
-                lambda: self.log_message("Stopped by user")
-            )
-            self.after(
-                0,
-                lambda: self.smart_info_label.configure(
-                    text=f"Stopped: {downloaded}/{total} subtitles downloaded"
-                )
-            )
+            self.after(0, lambda: self.log_message("Stopped by user"))
+            self.after(0, lambda: self.smart_info_label.configure(
+                text=f"Stopped: {downloaded}/{total} subtitles downloaded"
+            ))
         else:
-            self.after(
-                0,
-                lambda: self.smart_info_label.configure(
-                    text=f"Download complete: {downloaded}/{total} subtitles"
-                )
-            )
+            self.after(0, lambda: self.smart_info_label.configure(
+                text=f"Download complete: {downloaded}/{total} subtitles"
+            ))
+
         self.after(0, lambda: self.progress_bar.set(1.0))
         self.after(0, lambda: self.progress_label.configure(text="100%"))
         self.after(0, lambda: self.progress_status_label.configure(text="Complete!"))
@@ -1668,83 +1545,112 @@ If automatic detection fails, use Manual Match.
             self.after(0, lambda: self.log_message("No movies found"))
             return
 
+        # UUSI: sovella käyttäjän nimi-korjaukset
+        for movie in movies:
+            key = str(movie.file_path)
+            if key in self.movie_overrides:
+                title, year = self.movie_overrides[key]
+                movie.title = title
+                movie.year = year
+                self.after(0, lambda m=movie: self.log_message(
+                    f"✏️ Using corrected name: {m.title} ({m.year})"
+                ))
+
         total = len(movies)
         downloaded = 0
         failed = []
 
         for i, movie in enumerate(movies):
-            # Tarkista peruutus
             if self.smart_matcher.is_stopped():
                 self.after(0, lambda: self.log_message("Download stopped by user"))
                 break
-                
+
             progress = ((i + 1) / total) * 100
-
-            # Update progress bar and percentage
-            self.after(0, lambda p=progress: self._update_progress_ui(p, f"Processing: {movie.title}"))
-
-            # Update info panel with current movie
+            self.after(0, lambda p=progress, m=movie: self._update_progress_ui(
+                p, f"Processing: {m.title}"
+            ))
             self.after(0, lambda m=movie: self.update_movie_info(m))
 
             try:
-                subtitle_file = self.smart_matcher.download_subtitles_for_movie(
-                    movie,
-                    language_code
+                candidates = self.smart_matcher.get_movie_subtitle_candidates(
+                    movie, language_code
                 )
+
+                if not candidates:
+                    failed.append(movie.title)
+                    self.after(0, lambda m=movie: self.log_message(
+                        f"  No subtitle found for: {m.title}"
+                    ))
+                    continue
+
+                subtitle_file = None
+                if candidates[0].get("is_local"):
+                    subtitle_file = self.smart_matcher.download_specific_movie_subtitle(
+                        movie, candidates[0]
+                    )
+                else:
+                    selected = [None]
+                    done = threading.Event()
+
+                    def show_and_wait(m=movie, c=candidates):
+                        try:
+                            dlg = SubtitleSelectionDialog(
+                                self, c, video_filename=m.file_path.name
+                            )
+                            self.wait_window(dlg)
+                            selected[0] = dlg.selected
+                        finally:
+                            done.set()
+
+                    self.after(0, show_and_wait)
+                    done.wait()
+
+                    if selected[0] is None:
+                        self.after(0, lambda m=movie: self.log_message(
+                            f"  ⏭️ Skipped: {m.title}"
+                        ))
+                        continue
+
+                    subtitle_file = self.smart_matcher.download_specific_movie_subtitle(
+                        movie, selected[0]
+                    )
 
                 if subtitle_file:
                     downloaded += 1
-                    self.after(
-                        0,
-                        lambda f=subtitle_file: self.log_message(f"  Downloaded: {f.name}")
-                    )
+                    self.after(0, lambda f=subtitle_file: self.log_message(
+                        f"  Downloaded: {f.name}"
+                    ))
                 else:
                     failed.append(movie.title)
-                    self.after(
-                        0,
-                        lambda m=movie: self.log_message(f"  No subtitle found for: {m.title}")
-                    )
+                    self.after(0, lambda m=movie: self.log_message(
+                        f"  Download failed: {m.title}"
+                    ))
+
             except Exception as e:
                 failed.append(movie.title)
-                self.after(
-                    0,
-                    lambda m=movie, e=e: self.log_message(f"  Error for {m.title}: {str(e)}")
-                )
+                self.after(0, lambda m=movie, err=e: self.log_message(
+                    f"  Error for {m.title}: {err}"
+                ))
 
         self.after(0, lambda: self.log_message(""))
-        self.after(
-            0,
-            lambda: self.log_message("Download Summary:")
-        )
-        self.after(
-            0,
-            lambda: self.log_message(f"  Successful: {downloaded}/{total} movies")
-        )
+        self.after(0, lambda: self.log_message("Download Summary:"))
+        self.after(0, lambda: self.log_message(f"  Successful: {downloaded}/{total} movies"))
         if failed:
-            self.after(
-                0,
-                lambda: self.log_message(f"  Failed ({len(failed)}): {', '.join(failed[:5])}")
-            )
+            self.after(0, lambda: self.log_message(
+                f"  Failed ({len(failed)}): {', '.join(failed[:5])}"
+            ))
             if len(failed) > 5:
                 self.after(0, lambda: self.log_message(f"     ... and {len(failed) - 5} more"))
+
         if self.smart_matcher.is_stopped():
-            self.after(
-                0,
-                lambda: self.log_message("Stopped by user")
-            )
-            self.after(
-                0,
-                lambda: self.smart_info_label.configure(
-                    text=f"Stopped: {downloaded}/{total} subtitles downloaded"
-                )
-            )
+            self.after(0, lambda: self.log_message("Stopped by user"))
+            self.after(0, lambda: self.smart_info_label.configure(
+                text=f"Stopped: {downloaded}/{total} subtitles downloaded"
+            ))
         else:
-            self.after(
-                0,
-                lambda: self.smart_info_label.configure(
-                    text=f"Download complete: {downloaded}/{total} subtitles"
-                )
-            )
+            self.after(0, lambda: self.smart_info_label.configure(
+                text=f"Download complete: {downloaded}/{total} subtitles"
+            ))
 
         self.after(0, lambda: self.progress_bar.set(1.0))
         self.after(0, lambda: self.progress_label.configure(text="100%"))
@@ -1784,13 +1690,11 @@ If automatic detection fails, use Manual Match.
         try:
             if mode == "Movie":
                 results = self.smart_matcher.match_all_movies(
-                    self.smart_video_folder,
-                    language_code
+                    self.smart_video_folder, language_code
                 )
             else:
                 results = self.smart_matcher.match_all_episodes(
-                    self.smart_video_folder,
-                    language_code
+                    self.smart_video_folder, language_code
                 )
 
             self.after(0, lambda: self.log_message(""))
@@ -1798,22 +1702,15 @@ If automatic detection fails, use Manual Match.
             self.after(0, lambda: self.log_message("-" * 50))
 
             for video, subtitle in results.items():
-                self.after(
-                    0,
-                    lambda v=video, s=subtitle: self.log_message(f"  {v.name} -> {s.name}")
-                )
+                self.after(0, lambda v=video, s=subtitle: self.log_message(
+                    f"  {v.name} -> {s.name}"
+                ))
 
             self.after(0, lambda: self.log_message(""))
-            self.after(
-                0,
-                lambda: self.log_message(f"Completed: {len(results)} files matched")
-            )
-            self.after(
-                0,
-                lambda: self.smart_info_label.configure(
-                    text=f"Match complete: {len(results)} files"
-                )
-            )
+            self.after(0, lambda: self.log_message(f"Completed: {len(results)} files matched"))
+            self.after(0, lambda: self.smart_info_label.configure(
+                text=f"Match complete: {len(results)} files"
+            ))
             self.after(0, lambda: self.progress_bar.set(1.0))
             self.after(0, lambda: self.progress_label.configure(text="100%"))
             self.after(0, lambda: self.progress_status_label.configure(text="Match complete!"))
